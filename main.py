@@ -13,6 +13,9 @@ main.py  v6
 - v7: panel lateral mas ancho, letra grande y con barra de desplazamiento;
       colores de camiseta de partido.toml (EQUIPO_A = local = rojo);
       voz del narrador (voz.py) con casilla "Voz" para silenciarla.
+- v8: jugada de la final (jugada_final.py): con final.mp4 los eventos salen del
+      guion de la jugada, anclado al tiempo del video; solo se narra lo que
+      pasa en el plano y el gol suena con el grito de gol + la voz.
 """
 
 import time
@@ -29,6 +32,7 @@ from jersey_recognizer import ReconocedorDorsal
 from momentos_clave import DetectorMomentosClave
 from filtro_campo import NOMBRES_PLANO
 from voz import VozNarrador, RELLENO, EVENTO, URGENTE
+from jugada_final import GuionJugada, Locutor, TIPOS_JUGADA, tiene_guion
 
 VIDEO_WIDTH = 960
 VIDEO_HEIGHT = 540
@@ -65,6 +69,7 @@ COLOR_EVENTO = {
     "POSESION_INICIAL": "#A78BFA",
     "BALON_LIBRE": "#9CA3AF",
 }
+COLOR_EVENTO.update({k: col for k, (_, col) in TIPOS_JUGADA.items()})
 TITULO_EVENTO = {
     "GOL": "GOL",
     "CELEBRACION": "CELEBRACION",
@@ -73,6 +78,7 @@ TITULO_EVENTO = {
     "POSESION_INICIAL": "POSESION",
     "BALON_LIBRE": "BALON EN DISPUTA",
 }
+TITULO_EVENTO.update({k: tit for k, (tit, _) in TIPOS_JUGADA.items()})
 
 INTERVALO_NARRACION_BALON_S = 1.5
 SILENCIO_ANTES_DE_RELLENO_S = 4.0   # la voz narra el balon si lleva rato callada
@@ -104,6 +110,8 @@ class DetectorFutbol:
         self.reconocedor_dorsales.sincronizar_con_narrador(self.narrador_futbol)
         self.momentos = DetectorMomentosClave()
         self.voz = VozNarrador()
+        self.locutor = Locutor(self.voz)
+        self.guion = None           # GuionJugada si el video tiene guion (final.mp4)
         self.colores_equipo = self._colores_camiseta()
 
         self.proc_w = VIDEO_WIDTH
@@ -121,6 +129,11 @@ class DetectorFutbol:
         self.panel_activo = "eventos"
         self.crear_ui()
 
+    def _toggle_voz(self):
+        self.voz.set_activa(self.voz_activa.get())
+        if not self.voz_activa.get():
+            self.locutor.callar()
+
     def _colores_camiseta(self):
         """{EQUIPO_A: [...], EQUIPO_B: [...]} con la clave 'camiseta' de partido.toml."""
         red = self.narrador_futbol.red_semantica
@@ -135,6 +148,7 @@ class DetectorFutbol:
 
     def cerrar(self):
         self.running = False
+        self.locutor.cerrar()
         self.voz.cerrar()
         self.root.destroy()
 
@@ -170,7 +184,7 @@ class DetectorFutbol:
                        activebackground=BG_PANEL, activeforeground=TXT,
                        font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=10)
         tk.Checkbutton(top, text="Voz", variable=self.voz_activa,
-                       command=lambda: self.voz.set_activa(self.voz_activa.get()),
+                       command=self._toggle_voz,
                        bg=BG_PANEL, fg=TXT, selectcolor=BG_CARD,
                        activebackground=BG_PANEL, activeforeground=TXT,
                        font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=4)
@@ -422,11 +436,13 @@ class DetectorFutbol:
     def _reiniciar_modulos(self):
         self.motor = MotorTracking(self.proc_w, self.proc_h,
                                    colores_equipo=self.colores_equipo)
-        self.voz.callar()
+        self.locutor.callar()
         self.detector_eventos.reset()
         self.narrador_futbol.reset()
         self.reconocedor_dorsales.reset()
         self.momentos.reset()
+        if self.guion is not None:
+            self.guion.reset()
         self._reset_narracion()
         self._limpiar_panel_eventos()
 
@@ -435,6 +451,7 @@ class DetectorFutbol:
         if not path:
             return
         self.ruta_video = path
+        self.guion = GuionJugada() if tiene_guion(path) else None
         self.cap = cv2.VideoCapture(path)
         sw = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         sh = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -460,7 +477,7 @@ class DetectorFutbol:
         self.paused = not self.paused
         self.btn_pausa.config(text=("Reanudar" if self.paused else "Pausa"))
         if self.paused:
-            self.voz.callar()
+            self.locutor.callar()
         if not self.paused and self.running:
             self.update_video()
 
@@ -562,10 +579,18 @@ class DetectorFutbol:
             self.voz.decir(texto, RELLENO)
 
     def registrar_evento(self, evento):
-        texto = self.narrador_futbol.narrar(evento)
+        tipo = evento.get("tipo", "")
+        if evento.get("guion"):
+            # Evento de la jugada de la final: texto propio, sin red semantica
+            texto = evento["texto"]
+            if tipo == "GOL" and evento.get("equipo") in self.narrador_futbol.goles:
+                self.narrador_futbol.goles[evento["equipo"]] += 1
+            if evento.get("balon"):
+                self.lbl_balon.config(text=evento["balon"], fg=TXT)
+        else:
+            texto = self.narrador_futbol.narrar(evento)
         if not texto:
             return
-        tipo = evento.get("tipo", "")
         self.ultimo_evento = evento
         self.ultima_narracion = texto
         self.historial_eventos.append({
@@ -586,7 +611,10 @@ class DetectorFutbol:
         self.lbl_evento_tit.config(text=titulo, fg="white" if destacado else col)
         self.lbl_evento_txt.config(text=texto)
         self.card_evento.config(highlightbackground=col)
-        self.voz.decir(texto, PRIORIDAD_VOZ.get(tipo, EVENTO))
+        if evento.get("guion"):
+            self.locutor.anunciar(evento)
+        else:
+            self.voz.decir(texto, PRIORIDAD_VOZ.get(tipo, EVENTO))
         if destacado:
             self._t_destacado = time.time()
 
@@ -638,13 +666,20 @@ class DetectorFutbol:
         self.reconocedor_dorsales.actualizar_estado(original, estado)
 
         # Eventos de juego (posesion / pases) y momentos clave (gol / celebracion)
-        evento = self.detector_eventos.procesar(estado)
-        if evento is not None:
-            self.registrar_evento(evento)
-        for ev in self.momentos.procesar(original, estado, self.t_video,
-                                         self.motor.campo.mask_cesped):
-            self.registrar_evento(ev)
-        self.actualizar_narracion_balon(estado)
+        momentos = self.momentos.procesar(original, estado, self.t_video,
+                                          self.motor.campo.mask_cesped)
+        if self.guion is not None:
+            # final.mp4: solo la jugada del guion (lo que sale en el plano)
+            for ev in self.guion.procesar(self.t_video):
+                self.registrar_evento(ev)
+            self.locutor.tick()
+        else:
+            evento = self.detector_eventos.procesar(estado, self.t_video)
+            if evento is not None:
+                self.registrar_evento(evento)
+            for ev in momentos:
+                self.registrar_evento(ev)
+            self.actualizar_narracion_balon(estado)
 
         # Dibujo (solo marcadores)
         if self.ver_campo.get():
@@ -742,6 +777,7 @@ class DetectorFutbol:
     def _update_panel(self, e: dict):
         self.lbl_status.config(
             text=("Calibrando colores..." if e.get("warmup") else "Sistema activo")
+            + ("  |  Jugada de la final" if self.guion is not None else "")
             + f"   FPS {self.fps:.1f}")
         if self.panel_activo != "tactico":
             return

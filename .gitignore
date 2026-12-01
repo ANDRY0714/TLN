@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+# Kokoro: el modelo completo (325 MB) supera el limite de GitHub; se descarga aparte
+voces/kokoro/
