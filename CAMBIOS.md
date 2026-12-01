@@ -448,3 +448,57 @@ Pasos sugeridos:
 2. Generar frases cortas, pensadas para escucharse y no para leerse, y usar
    caché para las frases frecuentes, para reducir la latencia.
 3. Opcional: sonido ambiente de estadio que sube de volumen en los goles.
+
+---
+
+## 7. v8: jugada de la final (`final.mp4`)
+
+### Problema
+Con `final.mp4` (plano vertical, jugadores amontonados en el área) el detector
+genérico de posesión / pases daba nombres que no salían en el plano y no
+contaba la jugada del gol. La versión de voz con Kokoro tampoco convenció.
+
+### Cambios
+| Archivo | Qué cambió |
+|---|---|
+| `jugada_final.py` | **Nuevo.** Guion de la jugada anclado al tiempo del video y `Locutor`, que encadena frases y el grito de gol sin que se pisen. |
+| `main.py` | Si el video es `final.mp4`, los eventos salen del guion (no del detector genérico) y la voz los dice en orden. Nuevos tipos en el panel: CENTRO, EMPUJÓN EN EL ÁREA, CABEZAZO, LLEGADA AL ÁREA, REMATE, INTENTO DEFENSIVO. Los demás videos funcionan igual que antes. |
+| `voz.py` | Vuelve a la versión de GitHub (Piper `es_MX-ald-medium`, con SAPI y espeak-ng de respaldo). Se quitó Kokoro. |
+| `sonidos/grito_gol.wav` | **Nuevo.** `Grito de gol.mp3` convertido a WAV (winsound y paplay no leen mp3). Si falta, se convierte el mp3 con ffmpeg al arrancar. |
+| `event_detector.py` | Usa el tiempo del video y recuerda al último poseedor 3 s (para los demás videos). |
+
+### La jugada (segundo del video)
+| t | Evento | Voz |
+|---|---|---|
+| 0.2 | Lamine Yamal (ESP) tiene el balón cerca del área | "Tiempo añadido. La tiene Lamine Yamal, rodeado de argentinos." |
+| 1.6 | Pase atrás de Lamine Yamal para Pedro Porro (ESP) | "Lamine Yamal la toca hacia atrás... ¡para la llegada de Pedro Porro!" |
+| 5.7 | Centro de Pedro Porro | "¡Llega Pedro Porro y centra!" |
+| 12.2 | Nahuel Molina (ARG) empuja a Nico Williams (ESP) | "¡Molina empuja a Nico Williams!" |
+| 14.0 | Cabezazo de Nico Williams atrás para Ferran Torres (ESP) | "¡Aguanta Nico Williams y de cabeza la deja atrás, para Ferran Torres!" |
+| 16.8 | Ferran Torres llega rápido | "¡Llega Ferran Torres a toda velocidad!" |
+| 18.9 | Remate de Ferran Torres | "¡Remata!" |
+| 19.6 | Senesi, Emiliano Martínez y Otamendi (ARG) intentan pararlo | (solo panel) |
+| 20.3 | **GOL** en la escuadra, tiempo añadido. Marcador 1-0 | Grito de gol y luego: "¡Gol de Ferran Torres! ¡La clavó en la escuadra! ..." |
+| 23.2 / 27.0 / 31.0 | Celebración | "¡Nico Williams, el del cabezazo, se suma a la fiesta!", ... |
+
+Los eventos dependen del tiempo del video, así que salen en el mismo momento a
+11 fps (Arch Linux) o a 30 fps. A 11 fps el video tarda ~98 s y hay tiempo
+para todas las frases. Si una frase espera más de 12 s, se descarta para no
+narrar algo que ya pasó. El gol corta lo que se esté diciendo.
+
+En Linux el grito y la voz se reproducen con `paplay`, `pw-play` o `aplay`.
+
+### Voz del narrador clonada (`voces/narrador/`)
+Las frases de la jugada ya no las dice Piper: se generaron una sola vez, en
+Windows, con **XTTS-v2** (clonación de voz con una muestra) usando como
+referencia `Narracion referencia.mp3` (solo los tramos hablados, con el ruido
+de estadio reducido). Por cada oración se generaron 5 candidatos y se eligió
+el que Whisper transcribía más parecido al texto. Las frases largas (el gol)
+se generaron oración por oración y se unieron.
+
+- Archivos: `voces/narrador/<segundo del evento>.wav` (p. ej. `020.3.wav`).
+- `jugada_final.py` reproduce la grabación si existe; si falta, la frase la
+  dice Piper como antes. En Arch Linux no hace falta instalar nada: solo se
+  reproducen los WAV.
+- A 11 fps la secuencia suena completa; las dos primeras frases de la
+  celebración se descartan porque llegarían tarde, tras el grito y el gol.
